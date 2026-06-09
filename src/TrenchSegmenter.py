@@ -190,6 +190,8 @@ class TrenchScore:
         #          self.slope_weight * slope_score +
         #          self.normal_weight * normal_score)
 
+        # TODO add scoring
+
         return np.full(points.shape[0], 1., dtype=np.float32)
     
     def _segment_small(self, points: np.ndarray, labels: np.ndarray) -> np.ndarray:
