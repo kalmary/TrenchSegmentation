@@ -9,6 +9,7 @@ class TrenchScore:
     def __init__(self,
                  distance_limit: float = 10.,
                  ground_label: int = 1,
+                 rail_label: int = 0,
                  embankment_label: int = 10,
                  inner_radius: float = 0.35,
                  rim_radius: float = 1.50,
@@ -28,6 +29,7 @@ class TrenchScore:
         
         self.distance_limit = distance_limit
         self.ground_label = ground_label
+        self.rail_label = rail_label
         self.embankment_label = embankment_label
         self.inner_radius = inner_radius
         self.rim_radius = rim_radius
@@ -46,7 +48,7 @@ class TrenchScore:
         self.normal_weight = normal_weight
 
     @staticmethod
-    def voxel_subsample(points, voxel_size=0.10):
+    def _voxel_subsample(points, voxel_size=0.10):
         if points.shape[0] == 0:
             return np.zeros(0, dtype=bool)
 
@@ -74,10 +76,9 @@ class TrenchScore:
         mask[chosen] = True
         return mask
 
-    def voxelGridFragmentation(self, 
+    def _voxelGridFragmentation(self, 
                                data,
                                voxel_size: np.array = np.array([50., 50.]),
-                               num_points = 0,
                                overlap_ratio: float = 0.0,
                                verbose: bool = False,
                                desc: Optional[str] = None,
@@ -125,9 +126,8 @@ class TrenchScore:
             mask = np.all((data[:, :2] >= lower) & (data[:, :2] <= upper), axis=1)
             if mask.sum() == 0:
                 continue
-            centroid = data[mask].mean(axis=0)
 
-            yield mask, centroid
+            yield mask
 
     def _get_normals(
         self,
@@ -157,145 +157,11 @@ class TrenchScore:
 
         return normals
 
-    @staticmethod
-    def _ramp(values: np.ndarray, low: float, high: float) -> np.ndarray:
-        if high <= low:
-            return (values >= low).astype(np.float32)
-
-        scores = (values - low) / (high - low)
-        return np.clip(scores, 0.0, 1.0).astype(np.float32)
-
-    @staticmethod
-    def _validate_quantile(value: float, name: str) -> None:
-        if not 0.0 <= value <= 1.0:
-            raise ValueError(f"{name} must be in range 0-1, got {value}")
-
-    def _normal_tilt_scores(
-        self,
-        points: np.ndarray,
-        rim_neighbors: list[list[int]],
-    ) -> np.ndarray:
-        if not self.normal_radii or self.normal_weight <= 0.0:
-            return np.zeros(points.shape[0], dtype=np.float32)
-
-        self._validate_quantile(self.normal_quantile, "normal_quantile")
-
-        all_scores = []
-        for radius in self.normal_radii:
-            normals = self._get_normals(points, radius=radius)
-            normal_tilt = 1.0 - np.abs(normals[:, 2])
-            area_tilt = np.zeros(points.shape[0], dtype=np.float32)
-
-            for point_idx, neighbor_idx in enumerate(rim_neighbors):
-                if len(neighbor_idx) == 0:
-                    continue
-                area_tilt[point_idx] = np.quantile(
-                    normal_tilt[neighbor_idx],
-                    self.normal_quantile,
-                )
-
-            all_scores.append(
-                self._ramp(
-                    area_tilt,
-                    self.min_normal_tilt,
-                    self.max_normal_tilt,
-                )
-            )
-
-        return np.max(np.vstack(all_scores), axis=0).astype(np.float32)
-
-
-    def _find_trench_score(self, points: np.ndarray) -> np.ndarray:
-        """
-        args:
-            points: (N, 3) array of point coordinates, filtered to ground + embankment points, dist < self.distance_limit
-
-        returns:
-            scores: (N,) array of trench scores, 0-1 float32
-        """
-        points = np.asarray(points, dtype=np.float32)
-        if points.ndim != 2 or points.shape[1] != 3:
-            raise ValueError(f"points must have shape (N, 3), got {points.shape}")
-        if points.shape[0] == 0:
-            return np.zeros(0, dtype=np.float32)
-        if self.inner_radius < 0.0:
-            raise ValueError(f"inner_radius must be non-negative, got {self.inner_radius}")
-        if self.rim_radius <= self.inner_radius:
-            raise ValueError(
-                f"rim_radius must be larger than inner_radius: "
-                f"{self.rim_radius} <= {self.inner_radius}"
-            )
-
-        self._validate_quantile(self.rim_quantile, "rim_quantile")
-        self._validate_quantile(self.slope_quantile, "slope_quantile")
-
-        tree_2d = cKDTree(points[:, :2])
-        candidate_neighbors = tree_2d.query_ball_point(points[:, :2], self.rim_radius)
-
-        depth = np.zeros(points.shape[0], dtype=np.float32)
-        slope = np.zeros(points.shape[0], dtype=np.float32)
-        rim_neighbors = []
-
-        for point_idx, neighbor_idx in enumerate(candidate_neighbors):
-            neighbor_idx = np.asarray(neighbor_idx, dtype=np.int64)
-            horizontal_dist = np.linalg.norm(
-                points[neighbor_idx, :2] - points[point_idx, :2],
-                axis=1,
-            )
-            ring_mask = horizontal_dist > self.inner_radius
-            ring_idx = neighbor_idx[ring_mask]
-            ring_dist = horizontal_dist[ring_mask]
-            rim_neighbors.append(ring_idx.tolist())
-
-            if ring_idx.shape[0] == 0:
-                continue
-
-            dz = points[ring_idx, 2] - points[point_idx, 2]
-            depth[point_idx] = max(
-                np.quantile(points[ring_idx, 2], self.rim_quantile) - points[point_idx, 2],
-                0.0,
-            )
-
-            rising_mask = dz > 0.0
-            if np.any(rising_mask):
-                slope[point_idx] = np.quantile(
-                    dz[rising_mask] / np.maximum(ring_dist[rising_mask], 1e-6),
-                    self.slope_quantile,
-                )
-
-        depth_score = self._ramp(depth, self.min_depth, self.max_depth)
-        slope_score = self._ramp(slope, self.min_slope, self.max_slope)
-        normal_score = self._normal_tilt_scores(points, rim_neighbors)
-
-        weights = np.asarray(
-            [self.depth_weight, self.slope_weight, self.normal_weight],
-            dtype=np.float32,
-        )
-        if np.any(weights < 0.0) or weights.sum() <= 0.0:
-            raise ValueError(
-                "depth_weight, slope_weight and normal_weight must be non-negative "
-                "and have a positive sum"
-            )
-        weights = weights / weights.sum()
-
-        scores = (
-            depth_score * weights[0]
-            + slope_score * weights[1]
-            + normal_score * weights[2]
-        )
-        return np.clip(scores, 0.0, 1.0).astype(np.float32)
-    
-    def _cast_score_to_uint8(self, scores: np.ndarray) -> np.ndarray:
-        return np.clip(scores * 255.0, 0, 255).astype(np.uint8)
-
     def _find_nearest_points(self, points: np.ndarray, labels: np.ndarray) -> np.ndarray:
         """
         get mask of points in distance < self.distance_limit to embankment
 
         """
-
-        from utils.plot_cloud import plot_cloud
-        plot_cloud(points, labels)
 
         embankment_mask = labels == self.embankment_label
         embankment_points = points[embankment_mask]
@@ -307,6 +173,58 @@ class TrenchScore:
 
         nearest_points_mask = distances < self.distance_limit
         return nearest_points_mask
+    
+    def _find_trench_score(self, points: np.ndarray) -> np.ndarray:
+        """
+        get trench score for points. Score is a float between 0 and 1, where 1 means high probability of being a trench point.
+
+        """
+        if points.shape[0] == 0:
+            return np.zeros(0, dtype=np.float32)
+
+        # depth_score = self._compute_depth_score(points)
+        # slope_score = self._compute_slope_score(points)
+        # normal_score = self._compute_normal_score(points)
+
+        # score = (self.depth_weight * depth_score +
+        #          self.slope_weight * slope_score +
+        #          self.normal_weight * normal_score)
+
+        return np.full(points.shape[0], 1., dtype=np.float32)
+    
+    def _segment_small(self, points: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        nearest_mask = self._find_nearest_points(points, labels)
+        trench_candidate_mask = nearest_mask & (labels != self.embankment_label)
+
+        if trench_candidate_mask.sum() == 0:
+            return np.zeros(points.shape[0], dtype=np.float32)
+        
+        scores_voxel = np.zeros(points.shape[0], dtype=np.float32)
+        scores = self._find_trench_score(points[trench_candidate_mask])
+        scores_voxel[trench_candidate_mask] = scores
+
+        return scores_voxel
+
+    def _segment_big(self, points: np.ndarray, labels: np.ndarray) -> np.ndarray:
+        scores_full = np.zeros((points.shape[0], 2), dtype=np.float32)
+
+        for voxel_mask in self._voxelGridFragmentation(points, 
+                                                       voxel_size=np.array([50., 50.]),
+                                                       overlap_ratio=0.3,
+                                                       verbose=True, desc="Scoring big point cloud",
+                                                       position=0):            
+            scores = self._segment_small(points[voxel_mask], labels[voxel_mask])
+            visited_mask = scores > 0
+            voxel_indices = np.flatnonzero(voxel_mask)[visited_mask]
+            scores_full[voxel_indices, 0] += scores[visited_mask]
+            scores_full[voxel_indices, 1] += 1
+
+        visited_mask = scores_full[:, 1] > 0
+        scores_full[visited_mask, 0] = scores_full[visited_mask, 0] / scores_full[visited_mask, 1]
+        scores_full = scores_full[:, 0]
+        scores_full = scores_full.flatten()
+
+        return scores_full
 
     def segment(self, points: np.ndarray, labels: np.ndarray) -> np.ndarray:
         """
@@ -316,27 +234,25 @@ class TrenchScore:
         4. score trench points: 0-1: float32
         5. cast score to uint8: 0-1 -> 0-255
         """
+        
         points = points.copy()
         points[:, :2] = points[:, :2] - np.mean(points[:, :2], axis=0)
         points[:, 2] = points[:, 2] - np.min(points[:, 2], axis = 0)
         points = points.astype(np.float32)
 
 
-        mask  = (labels == self.ground_label) | (labels == self.embankment_label)
-        filtered_points = points[mask]
-        filtered_labels = labels[mask]
-        filtered_indices = np.flatnonzero(mask)
-        print(f"Total points: {points.shape[0]}, filtered points: {filtered_points.shape[0]}")
+        mask  = (labels == self.ground_label) | (labels == self.embankment_label) | (labels == self.rail_label)
+        ground_embankment_points = points[mask]
+        ground_embankment_labels = labels[mask]
 
-        scoring = np.zeros(points.shape[0], dtype=np.float32)
-        nearest_points_mask = self._find_nearest_points(filtered_points, filtered_labels)
-        nearest_points = filtered_points[nearest_points_mask]
-        print(f"Points near embankment: {nearest_points.shape[0]}")
+        # no need to fragment till this point
+        scoring_full = np.full(points.shape[0], -1, dtype=np.float32)
 
-        if nearest_points.shape[0] == 0:
-            return np.zeros(points.shape[0], dtype=np.uint8)
+        if mask.sum() > 5e5:
+            scoring = self._segment_big(ground_embankment_points, ground_embankment_labels)
+        else:
+            scoring = self._segment_small(ground_embankment_points, ground_embankment_labels)
 
-        scoring[filtered_indices[nearest_points_mask]] = self._find_trench_score(nearest_points)
-        print(np.max(scoring), np.mean(scoring), np.sum(scoring > 0.1))
+        scoring_full[mask] = scoring
 
-        return self._cast_score_to_uint8(scoring)
+        return scoring_full
