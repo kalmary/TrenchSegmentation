@@ -139,30 +139,13 @@ class EmbankmentSideSections:
         labels = np.asarray(labels)
         labels_full = labels
 
-        if points.ndim != 2 or points.shape[1] != 3:
-            raise ValueError(f"points must have shape (N, 3), got {points.shape}")
-        if labels.ndim != 1:
-            raise ValueError(f"labels must have shape (N,), got {labels.shape}")
-        if len(labels) != len(points):
-            raise ValueError(
-                f"labels must have the same length as points: {len(labels)} != {len(points)}"
-            )
-        if self.length <= 0:
-            raise ValueError(f"length must be positive, got {self.length}")
-        if self.side_distance <= 0:
-            raise ValueError(f"side_distance must be positive, got {self.side_distance}")
-        if self.distance_limit <= 0:
-            raise ValueError(f"distance_limit must be positive, got {self.distance_limit}")
-
         points, labels, indices = self._filter_points(points, labels)
 
-        sections = []
         for section, section_indices in self.iter_sections(points, labels, indices):
-            sections.append((section, section_indices))
+            section = section[:, [0, 2]]
+            section = np.column_stack((section[:, 0], np.zeros(section.shape[0]), section[:, 1]))
             labels_section = labels_full[section_indices]
             plot_cloud(section, labels_section)
-
-        return sections
 
 
 
