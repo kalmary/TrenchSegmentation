@@ -97,6 +97,7 @@ def plot_cloud(
     buffer_size: int = DEFAULT_BUFFER_SIZE,
     point_size: int = 3,
     render_points_as_spheres: bool = False,
+    show_axes: bool = True,
     verbose: bool = False,
 ):
     points = np.asarray(points)
@@ -126,6 +127,9 @@ def plot_cloud(
         render_points_as_spheres,
         verbose,
     )
+
+    if show_axes:
+        plotter.add_axes()
     
     plotter.reset_camera()
     _show_native(plotter)
