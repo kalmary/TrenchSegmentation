@@ -161,25 +161,24 @@ class TrenchScore:
 
         return normals
     
-    def _get_geometry_features(self, points: np.ndarray, radius: float) -> np.ndarray:
+    def _get_relative_depth(self, points: np.ndarray, radius: float) -> np.ndarray:
         """
-        Compute local depth and slope features.
+        Compute local depth feature.
 
         Args:
             points: Point coordinates, shape (N, 3).
             radius: XY neighborhood radius.
 
         Returns:
-            Tuple of arrays: relative depth and max local slope, each shape (N,).
+            Relative depth array, shape (N,).
         """
         if points.shape[0] == 0:
-            return np.zeros(0, dtype=np.float32), np.zeros(0, dtype=np.float32)
+            return np.zeros(0, dtype=np.float32)
 
         xy = points[:, :2]
         tree = cKDTree(xy, copy_data=False)
         z = points[:, 2]
         local_max_z = z.astype(np.float32, copy=True)
-        local_max_slope = np.zeros(points.shape[0], dtype=np.float32)
         neighbor_pairs = tree.query_pairs(radius, output_type="ndarray")
         if neighbor_pairs.size > 0:
             left = neighbor_pairs[:, 0]
@@ -187,16 +186,8 @@ class TrenchScore:
             np.maximum.at(local_max_z, left, z[right])
             np.maximum.at(local_max_z, right, z[left])
 
-            dz = np.abs(z[left] - z[right])
-            dxy = np.linalg.norm(xy[left] - xy[right], axis=1)
-            valid = dxy > 0
-            pair_slope = np.zeros(dz.shape[0], dtype=np.float32)
-            pair_slope[valid] = dz[valid] / dxy[valid]
-            np.maximum.at(local_max_slope, left, pair_slope)
-            np.maximum.at(local_max_slope, right, pair_slope)
-
         relative_depth = np.maximum(local_max_z - z, 0.0)
-        return relative_depth.astype(np.float32, copy=False), local_max_slope.astype(np.float32, copy=False)
+        return relative_depth.astype(np.float32, copy=False)
 
     def _resample_scores_image(self, points: np.ndarray, scores: np.ndarray) -> np.ndarray:
         if points.shape[0] == 0:
@@ -289,8 +280,8 @@ class TrenchScore:
 
         Main steps:
             1. For each configured radius, estimate normals.
-            2. Compute relative depth and local slope features.
-            3. Combine slope and normal tilt into one side-steepness signal.
+            2. Compute relative depth.
+            3. Use normal tilt as side-steepness signal.
             4. Combine depth and side-steepness into a trench score.
             5. Average scores across all radii.
 
@@ -306,13 +297,12 @@ class TrenchScore:
         scores_all = []
         for radius in self.radius_list:
             normals = self._get_normals(points, radius=radius, max_nn=128)
-            relative_depth, slope_score = self._get_geometry_features(points, radius=radius)
+            depth_score = self._get_relative_depth(points, radius=radius)
 
-            depth_score = relative_depth
             tilt_score = np.linalg.norm(normals[:, :2], axis=1)
-            side_score = (slope_score + tilt_score) * 0.5
             
-            scores_all.append(np.sqrt(depth_score * side_score))
+            # scores_all.append(np.sqrt(1 * tilt_score))
+            scores_all.append(tilt_score)
         
         if len(scores_all) == 1:
             scores_all = scores_all[0].astype(np.float32, copy=False)
@@ -397,7 +387,7 @@ class TrenchScore:
             Score array, shape (N,). Unprocessed classes receive -1.
         """
         
-        points_org = points.copy()
+        # points_org = points.copy()
         points[:, :2] = points[:, :2] - np.mean(points[:, :2], axis=0)
         points[:, 2] = points[:, 2] - np.min(points[:, 2], axis = 0)
         points = points.astype(np.float32)
